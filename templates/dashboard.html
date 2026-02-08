@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure PQC Chat</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+</head>
+<body>
+
+<div class="app-container">
+   <header class="app-header">
+    <h2>Secure <span class="highlight">PQC</span> Chat</h2>
+    
+    <div class="user-controls">
+        <span style="color: #94a3b8; font-size: 0.9rem;">
+            <i class="fas fa-user-circle"></i> {{ my_username }}
+        </span>
+
+        <a href="/logout" class="btn-logout">
+            Logout <i class="fas fa-sign-out-alt"></i>
+        </a>
+    </div>
+</header>
+
+    <div class="dashboard-wrapper">
+        <div class="sidebar">
+            <div class="section">
+                <h3><i class="fas fa-users"></i> Directory</h3>
+                <ul class="user-list">
+                    {% for u in all_users %}
+                        {% if u.id not in friends|map(attribute='id') %}
+                        <li class="user-item">
+                           <div class="user-avatar-item">
+    <div class="avatar">{{ u.username[0] | upper }}</div>
+    <div class="user-info">
+        <span class="name">{{ u.username }}</span>
+        <span class="status-text">Click to chat</span>
+    </div>
+</div>
+                            {% if sent_map[u.id] == 'pending' %}
+                                <span style="color:orange; font-size:0.8rem;">Pending...</span>
+                            {% else %}
+                                <a href="/send_request/{{u.id}}" class="btn-icon">+</a>
+                            {% endif %}
+                        </li>
+                        {% endif %}
+                    {% endfor %}
+                </ul>
+            </div>
+
+            {% if incoming_requests %}
+            <div class="section">
+                <h3><i class="fas fa-envelope"></i> Requests</h3>
+                <ul class="user-list">
+                    {% for req in incoming_requests %}
+                    <li class="user-item">
+                        <span>{{ req.username }}</span>
+                        <a href="/accept_request/{{req.id}}" class="btn-small">Accept</a>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+
+            <div class="section">
+                <h3><i class="fas fa-comments"></i> My Chats</h3>
+                <ul class="user-list">
+                    {% for f in friends %}
+                    <li class="user-item clickable" onclick="openChat({{f.id}}, '{{f.username}}')">
+                        <span class="user-name">{{ f.username }}</span>
+                        <span class="status-dot {{ 'online' if f.online else 'offline' }}"></span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+
+        <div class="chat-area">
+            <div id="no-chat" class="empty-state" style="margin:auto; text-align:center;">
+                <h2>Secure PQC Chat</h2>
+                <p>Select a friend to start chatting</p>
+            </div>
+            
+            <div id="active-chat" style="display:none; height:100%; flex-direction:column;">
+                
+                <div class="chat-header">
+                    <span id="chat-with-name" style="font-weight:bold; font-size:1.1rem;">User</span>
+                    <span style="font-size:0.8rem; color:#06b6d4; border:1px solid #06b6d4; padding:2px 8px; border-radius:10px;">
+                        <i class="fas fa-shield-alt"></i> RSA-2048 + Kyber
+                    </span>
+                </div>
+
+                <div id="messages-box" class="messages-box"></div>
+
+                <div class="input-area">
+                    <input type="text" id="msg-input" placeholder="Type a message..." autocomplete="off">
+                    <button onclick="sendMessage()" class="btn-send"><i class="fas fa-paper-plane"></i></button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+let currentPartnerId = null;
+let pollingInterval = null;
+
+function openChat(userId, username) {
+    console.log("Opening chat with:", username);
+    currentPartnerId = userId;
+    
+    // UI Updates
+    document.getElementById('no-chat').style.display = 'none';
+    const chatView = document.getElementById('active-chat');
+    chatView.style.display = 'flex';
+    document.getElementById('chat-with-name').innerText = username;
+
+    // Load messages immediately
+    loadMessages();
+
+    // Clear old interval and start new polling
+    if (pollingInterval) clearInterval(pollingInterval);
+    pollingInterval = setInterval(loadMessages, 2000);
+}
+
+function loadMessages() {
+    if(!currentPartnerId) return;
+
+    const box = document.getElementById('messages-box');
+
+    // 1. CHECK: Is the user currently at the bottom?
+    // We allow a small buffer (50px) in case they are close to the edge.
+    const isAtBottom = box.scrollHeight - box.scrollTop <= box.clientHeight + 50;
+
+    fetch(`/fetch_messages/${currentPartnerId}`)
+        .then(r => r.json())
+        .then(data => {
+            box.innerHTML = ''; // Clear old messages (or better: append new ones in future)
+            
+            if (data.length === 0) {
+                box.innerHTML = '<div style="text-align:center; color:gray; margin-top:20px;">No messages yet.</div>';
+                return;
+            }
+
+            data.forEach(msg => {
+                const div = document.createElement('div');
+                div.className = msg.is_me ? 'msg me' : 'msg other';
+                div.innerText = msg.text;
+                box.appendChild(div);
+            });
+
+            // 2. ACT: Only scroll down if they were ALREADY at the bottom
+            // This lets you scroll up and stay there without being yanked down.
+            if (isAtBottom) {
+                box.scrollTop = box.scrollHeight;
+            }
+        })
+        .catch(err => console.error("Error fetching messages:", err));
+}
+
+function sendMessage() {
+    const input = document.getElementById('msg-input');
+    const txt = input.value;
+    if(!txt || !currentPartnerId) return;
+
+    const formData = new FormData();
+    formData.append('receiver_id', currentPartnerId);
+    formData.append('message', txt);
+
+    fetch('/send_message', { method: 'POST', body: formData })
+        .then(r => r.json())
+        .then(resp => {
+            console.log("Send status:", resp);
+            input.value = ''; // Clear input
+            loadMessages(); // Refresh chat
+        })
+        .catch(err => console.error("Error sending:", err));
+}
+
+// Allow "Enter" key to send
+document.getElementById('msg-input').addEventListener("keypress", function(event) {
+    if (event.key === "Enter") {
+        sendMessage();
+    }
+});
+</script>
+
+</body>
+</html>
